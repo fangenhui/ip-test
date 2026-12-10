@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IP 工具箱 — 我的 IP / 归属地 / 风险 / WebRTC / DNS / 测速</title>
+<meta name="description" content="纯静态 IP 检测工具：查看我的公网 IPv4/IPv6、归属地、ISP/ASN、代理/VPN 风险、WebRTC 泄漏、DNS 信息和简易测速。感谢 GitHub Pages。">
+<style>
+  :root{
+    --bg:#0b1220; --card:#111a2e; --card2:#0e1626; --line:#22304d;
+    --text:#e8eef7; --muted:#93a4bd; --accent:#4da3ff; --good:#3fb96f;
+    --warn:#e0a63f; --bad:#e5534b; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:960px;margin:0 auto;padding:24px 16px 48px}
+  header h1{font-size:24px;margin:8px 0 4px}
+  header p{color:var(--muted);margin:0 0 20px;font-size:14px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:720px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .card.full{grid-column:1/-1}
+  .card h2{font-size:15px;margin:0 0 12px;color:var(--accent);letter-spacing:.02em}
+  .ip-big{font-family:var(--mono);font-size:22px;word-break:break-all}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed #1d2a44;font-size:14px}
+  .row:last-child{border-bottom:none}
+  .row .k{color:var(--muted);flex-shrink:0}
+  .row .v{text-align:right;word-break:break-all}
+  .mono{font-family:var(--mono)}
+  button{background:#1b2a47;color:var(--text);border:1px solid var(--line);border-radius:8px;
+    padding:6px 12px;font-size:13px;cursor:pointer}
+  button:hover{border-color:var(--accent);color:var(--accent)}
+  button.primary{background:var(--accent);color:#06121f;border-color:var(--accent);font-weight:600}
+  input[type=text]{background:var(--card2);border:1px solid var(--line);border-radius:8px;color:var(--text);
+    padding:8px 10px;font-size:14px;width:100%;font-family:var(--mono)}
+  .flex{display:flex;gap:8px}.flex>*{flex:0 0 auto}.flex input{flex:1}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;border:1px solid var(--line)}
+  .tag.good{color:var(--good);border-color:var(--good)}
+  .tag.warn{color:var(--warn);border-color:var(--warn)}
+  .tag.bad{color:var(--bad);border-color:var(--bad)}
+  .muted{color:var(--muted);font-size:13px}
+  .score{font-size:34px;font-weight:700;font-family:var(--mono)}
+  footer{color:var(--muted);font-size:12px;margin-top:22px;line-height:1.7}
+  a{color:var(--accent)}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>🧰 IP 工具箱</h1>
+    <p>查看当前出口 IP、归属地与风险标记，检测 WebRTC / DNS 泄漏，附简易测速。全部在你的浏览器里运行，不经过任何自建服务器。</p>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>我的 IPv4</h2>
+      <div class="ip-big" id="ipv4">检测中…</div>
+      <p><button data-copy="ipv4">复制</button></p>
+    </div>
+    <div class="card">
+      <h2>我的 IPv6</h2>
+      <div class="ip-big" id="ipv6">检测中…</div>
+      <p><button data-copy="ipv6">复制</button></p>
+    </div>
+
+    <div class="card full">
+      <h2>归属与运营商（按当前出口 IP）</h2>
+      <div id="geo">检测中…</div>
+    </div>
+
+    <div class="card">
+      <h2>IP 风险 / 代理标记</h2>
+      <div id="risk">检测中…</div>
+      <p class="muted">数据来自 proxycheck.io 免费接口；免费额度或网络原因失败时会显示不可用，不代表 IP 有问题。风险分只描述 IP 层证据，不是任何平台的同款分数。</p>
+    </div>
+
+    <div class="card">
+      <h2>WebRTC 泄漏检测</h2>
+      <div id="webrtc"><p class="muted">点击按钮后，浏览器会连公共 STUN 服务器，看看 WebRTC 暴露的公网 IP 和你的出口 IP 是否一致（不一致可能说明 VPN 没兜住 WebRTC）。候选地址只在本地解析，不上传。</p></div>
+      <p><button class="primary" id="btn-webrtc">开始检测</button></p>
+    </div>
+
+    <div class="card">
+      <h2>DNS / 边缘信息</h2>
+      <div id="dns">检测中…</div>
+    </div>
+
+    <div class="card">
+      <h2>浏览器信息</h2>
+      <div id="browser"></div>
+    </div>
+
+    <div class="card full">
+      <h2>查询任意 IP</h2>
+      <div class="flex">
+        <input type="text" id="query-ip" placeholder="输入一个 IPv4 / IPv6 地址，如 8.8.8.8">
+        <button class="primary" id="btn-query">查询</button>
+      </div>
+      <div id="query-result" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card full">
+      <h2>简易测速（下载）</h2>
+      <p class="muted">通过 Cloudflare 的测速端点下载约 25 MB 数据估算下行速度，结果只作参考。</p>
+      <p><button class="primary" id="btn-speed">开始测速</button> <span id="speed-result" class="mono"></span></p>
+    </div>
+  </div>
+
+  <footer>
+    数据源：ipify（IP 检测）、ipwho.is（归属/ASN）、proxycheck.io（风险标记）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
+    本页是纯静态页面，感谢 GitHub Pages；所有查询都是你的浏览器直连上述公共接口，本页不收集、不存储任何数据。
+  </footer>
+</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+async function fetchJSON(url, timeoutMs) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs || 9000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  } finally { clearTimeout(t); }
+}
+async function fetchText(url, timeoutMs) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs || 9000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.text();
+  } finally { clearTimeout(t); }
+}
+function row(k, v) {
+  return '<div class="row"><span class="k">' + k + '</span><span class="v">' + (v == null || v === "" ? "—" : v) + "</span></div>";
+}
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+let myIPv4 = null, myIPv6 = null;
+
+async function loadIPs() {
+  try {
+    const d = await fetchJSON("https://api.ipify.org?format=json");
+    myIPv4 = d.ip; $("ipv4").textContent = d.ip;
+  } catch (e) { $("ipv4").textContent = "获取失败（可能没有 IPv4 出口）"; }
+  try {
+    const d = await fetchJSON("https://api6.ipify.org?format=json");
+    myIPv6 = d.ip; $("ipv6").textContent = d.ip;
+  } catch (e) { $("ipv6").textContent = "未检测到 IPv6 出口"; }
+  const mainIP = myIPv4 || myIPv6;
+  if (mainIP) { loadGeo(mainIP, $("geo")); loadRisk(mainIP); }
+  else { $("geo").textContent = "无法确定出口 IP"; $("risk").textContent = "无法确定出口 IP"; }
+}
+
+async function geoHTML(ip) {
+  const d = await fetchJSON("https://ipwho.is/" + encodeURIComponent(ip));
+  if (!d || d.success === false) throw new Error((d && d.message) || "查询失败");
+  const c = d.connection || {};
+  const tz = (d.timezone && (d.timezone.id || d.timezone.utc)) || "";
+  const loc = [d.country, d.region, d.city].filter(Boolean).map(esc).join(" · ");
+  return row("IP", '<span class="mono">' + esc(ip) + "</span>") +
+    row("归属地", loc) +
+    row("ISP", esc(c.isp || "")) +
+    row("组织", esc(c.org || "")) +
+    row("ASN", c.asn ? "AS" + c.asn : "") +
+    row("时区", esc(tz)) +
+    row("经纬度", (d.latitude != null ? d.latitude + ", " + d.longitude : ""));
+}
+async function loadGeo(ip, el) {
+  try { el.innerHTML = await geoHTML(ip); }
+  catch (e) { el.textContent = "归属查询失败：" + e.message; }
+}
+
+async function loadRisk(ip) {
+  const el = $("risk");
+  try {
+    const d = await fetchJSON("https://proxycheck.io/v2/" + encodeURIComponent(ip) + "?vpn=1&asn=1&risk=1");
+    const info = d && d[ip];
+    if (!info) throw new Error("数据源无返回");
+    const risk = typeof info.risk === "number" ? info.risk : null;
+    let tag, cls;
+    if (risk === null) { tag = "无分数"; cls = "warn"; }
+    else if (risk < 15) { tag = "低风险迹象"; cls = "good"; }
+    else if (risk < 50) { tag = "较低风险迹象"; cls = "good"; }
+    else if (risk < 70) { tag = "警惕"; cls = "warn"; }
+    else { tag = "高风险"; cls = "bad"; }
+    el.innerHTML =
+      '<div class="score">' + (risk === null ? "—" : risk) + '<span style="font-size:14px;color:var(--muted)"> / 100</span></div>' +
+      '<p><span class="tag ' + cls + '">' + tag + "</span></p>" +
+      row("代理", info.proxy === "yes" ? "是" : "否") +
+      row("类型", esc(info.type || "")) +
+      row("运营商", esc(info.provider || info.organisation || ""));
+  } catch (e) {
+    el.textContent = "风险数据源暂时不可用（免费额度或网络原因），稍后再试。";
+  }
+}
+
+async function loadDNS() {
+  const el = $("dns");
+  let html = "";
+  try {
+    const trace = await fetchText("https://www.cloudflare.com/cdn-cgi/trace");
+    const kv = {};
+    trace.trim().split("\n").forEach((line) => {
+      const i = line.indexOf("=");
+      if (i > 0) kv[line.slice(0, i)] = line.slice(i + 1);
+    });
+    html += row("Cloudflare 边缘节点", esc(kv.colo || "")) +
+            row("边缘看到的 IP", '<span class="mono">' + esc(kv.ip || "") + "</span>") +
+            row("边缘判断地区", esc(kv.loc || ""));
+  } catch (e) { html += row("Cloudflare 边缘", "获取失败"); }
+  try {
+    const d = await fetchJSON("https://edns.ip-api.com/json");
+    if (d && d.dns) {
+      html += row("DNS 解析器 IP", '<span class="mono">' + esc(d.dns.ip || "") + "</span>") +
+              row("DNS 解析器地区", esc([d.dns.geo && d.dns.geo.split(" - ")[0]].filter(Boolean).join("")));
+    }
+  } catch (e) { html += row("DNS 解析器", "获取失败"); }
+  el.innerHTML = html;
+}
+
+function loadBrowser() {
+  const nav = navigator;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  $("browser").innerHTML =
+    row("User-Agent", esc(nav.userAgent)) +
+    row("语言", esc(nav.language || "")) +
+    row("时区", esc(tz)) +
+    row("平台", esc(nav.platform || "")) +
+    row("屏幕", screen.width + " × " + screen.height) +
+    row("CPU 线程", nav.hardwareConcurrency || "") +
+    row("触屏", ("ontouchstart" in window) ? "支持" : "不支持");
+}
+
+// WebRTC: 通过 STUN 拿 srflx 候选(浏览器实际对外 IP)
+$("btn-webrtc").addEventListener("click", async () => {
+  const el = $("webrtc");
+  el.innerHTML = '<p class="muted">检测中…</p>';
+  const found = new Set();
+  try {
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun.cloudflare.com:3478" },
+      ],
+    });
+    pc.createDataChannel("probe");
+    pc.onicecandidate = (ev) => {
+      if (!ev.candidate) return;
+      const parts = ev.candidate.candidate.split(" ");
+      const ip = parts[4], type = parts[7];
+      if (ip && type === "srflx") found.add(ip);
+    };
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await new Promise((r) => setTimeout(r, 3500));
+    pc.close();
+    if (!found.size) {
+      el.innerHTML = '<p>没有拿到 srflx 候选 — WebRTC 没有暴露公网 IP（或被浏览器/扩展拦截），这是好事。</p>';
+      return;
+    }
+    const list = [...found];
+    const mine = list.map((ip) => {
+      const same = ip === myIPv4 || ip === myIPv6;
+      return '<div class="row"><span class="k mono">' + esc(ip) + '</span><span class="v">' +
+        (same ? '<span class="tag good">与出口 IP 一致</span>' : '<span class="tag bad">与出口 IP 不一致，可能泄漏</span>') + "</span></div>";
+    }).join("");
+    el.innerHTML = mine + '<p class="muted">如果显示“不一致”，说明 WebRTC 绕过了代理/VPN 暴露了真实出口。</p>';
+  } catch (e) {
+    el.textContent = "检测失败：" + e.message;
+  }
+});
+
+$("btn-query").addEventListener("click", async () => {
+  const ip = $("query-ip").value.trim();
+  const el = $("query-result");
+  if (!ip) { el.textContent = "先输入一个 IP 地址。"; return; }
+  el.innerHTML = '<p class="muted">查询中…</p>';
+  try { el.innerHTML = await geoHTML(ip); }
+  catch (e) { el.textContent = "查询失败：" + e.message; }
+});
+$("query-ip").addEventListener("keydown", (e) => { if (e.key === "Enter") $("btn-query").click(); });
+
+$("btn-speed").addEventListener("click", async () => {
+  const el = $("speed-result");
+  el.textContent = "测速中…";
+  const bytes = 25000000;
+  try {
+    const start = performance.now();
+    const res = await fetch("https://speed.cloudflare.com/__down?bytes=" + bytes + "&r=" + Math.random(), { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const buf = await res.arrayBuffer();
+    const secs = (performance.now() - start) / 1000;
+    const mbps = (buf.byteLength * 8) / secs / 1e6;
+    el.textContent = "≈ " + mbps.toFixed(1) + " Mbps（" + (buf.byteLength / 1e6).toFixed(0) + " MB / " + secs.toFixed(1) + " 秒）";
+  } catch (e) { el.textContent = "测速失败：" + e.message; }
+});
+
+document.querySelectorAll("[data-copy]").forEach((btn) => {
+  btn.addEventListener("click", async () => {
+    const v = $(btn.getAttribute("data-copy")).textContent.trim();
+    if (!v || v.includes("检测中") || v.includes("失败") || v.includes("未检测到")) return;
+    try { await navigator.clipboard.writeText(v); btn.textContent = "已复制"; }
+    catch (e) { btn.textContent = "复制失败"; }
+    setTimeout(() => (btn.textContent = "复制"), 1200);
+  });
+});
+
+loadIPs();
+loadDNS();
+loadBrowser();
+</script>
+</body>
+</html>
