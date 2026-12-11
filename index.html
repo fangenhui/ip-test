@@ -71,9 +71,9 @@
     </div>
 
     <div class="card">
-      <h2>IP 纯净度 / 风险（多源简易聚合）</h2>
+      <h2>IP 纯净度检测</h2>
       <div id="risk">检测中…</div>
-      <p class="muted">分数由本页根据下面几个免费数据源现场聚合：freeipapi（代理标记）、StopForumSpam（滥用名单记录）、myip.wtf（Tor 出口，仅限查自己）。某个源查不到时会注明并按剩余源计算。它只描述 IP 层证据，不是任何平台的同款分数。</p>
+      <p class="muted">100 分 = 住宅宽带最干净；检测到代理 / VPN、机房或云厂商特征会扣分。数据源 ip-api.com；接口不可用时自动回退多源聚合。它只描述 IP 层证据，不是任何平台的同款分数。</p>
     </div>
 
     <div class="card">
@@ -109,7 +109,7 @@
   </div>
 
   <footer>
-    数据源：ipify（IP 检测）、ip.sb（归属/ASN，ipwho.is 备用）、freeipapi + StopForumSpam + myip.wtf（纯净度聚合）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
+    数据源：ipify（IP 检测）、ip.sb（归属/ASN，ipwho.is 备用）、ip-api.com（纯净度，freeipapi + StopForumSpam + myip.wtf 回退）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
     本页是纯静态页面，感谢 GitHub Pages；所有查询都是你的浏览器直连上述公共接口，本页不收集、不存储任何数据。
   </footer>
 </div>
@@ -194,60 +194,98 @@ async function loadGeo(ip, el) {
   catch (e) { el.textContent = "归属查询失败：" + e.message; }
 }
 
-// 纯净度: 多源简易聚合。proxycheck.io 不给网页跨域许可, 浏览器读不到, 已弃用。
-// 可用源(均实测支持跨域、无需 key): freeipapi(isProxy)、StopForumSpam(滥用名单)、myip.wtf(Tor 出口, 仅查自己)
+// 纯净度: ip-api.com 同款算法(参考 ck.kz.ci): 100 分起步, 按 proxy/hosting/云厂商关键词扣分。
+// ip-api.com 免费接口只有 HTTP: 页面开 HTTPS 后会被浏览器拦(混合内容), 那时自动回退到多源聚合。
+const CLOUD_KEYWORDS = ["amazon", "aws", "google", "microsoft", "azure", "cloudflare", "digitalocean", "linode", "vultr", "ovh", "alibaba", "tencent", "oracle", "hetzner", "akamai", "fastly", "hosting", "datacenter", "data center"];
 async function purityHTML(ip, isSelf, altIp) {
-  let score = 0, sources = 0;
-  const rows = [];
-  const notes = [];
+  try {
+    const d = await fetchJSON("http://ip-api.com/json/" + encodeURIComponent(ip) + "?fields=status,message,country,regionName,city,isp,org,as,proxy,hosting,mobile,query");
+    if (d && d.status === "success") return purityFromIpApi(d);
+    throw new Error((d && d.message) || "ip-api 无结果");
+  } catch (e) {
+    return purityFallback(ip, isSelf, altIp);
+  }
+}
 
-  // freeipapi: 代理标记
+function scoreBlock(score) {
+  let tag, cls;
+  if (score >= 90) { tag = "很干净"; cls = "good"; }
+  else if (score >= 70) { tag = "比较干净"; cls = "good"; }
+  else if (score >= 40) { tag = "一般"; cls = "warn"; }
+  else { tag = "低纯净度"; cls = "bad"; }
+  return '<div class="score">' + score + '<span style="font-size:14px;color:var(--muted)"> / 100</span></div>' +
+    '<p><span class="tag ' + cls + '">' + tag + "</span></p>";
+}
+
+function purityFromIpApi(d) {
+  let score = 100;
+  const reasons = [];
+  if (d.proxy) { score -= 60; reasons.push("检测到代理 / VPN 出口（-60）"); }
+  if (d.hosting) { score -= 30; reasons.push("属于机房 / 数据中心 IP 段（-30）"); }
+  const hay = ((d.isp || "") + " " + (d.org || "") + " " + (d.as || "")).toLowerCase();
+  const kw = CLOUD_KEYWORDS.find((k) => hay.indexOf(k) !== -1);
+  if (kw && !d.hosting) { score -= 10; reasons.push("运营商带云厂商特征 " + kw + "（-10）"); }
+  score = Math.max(0, Math.min(100, score));
+  let type = "住宅宽带";
+  if (d.proxy) type = "代理 / VPN";
+  else if (d.hosting) type = "机房 / 数据中心";
+  else if (d.mobile) type = "移动网络";
+  return scoreBlock(score) +
+    row("IP 类型", type) +
+    row("代理 / VPN", d.proxy ? "是" : "否") +
+    row("机房 / 数据中心", d.hosting ? "是" : "否") +
+    row("移动网络", d.mobile ? "是" : "否") +
+    (d.isp ? row("ISP", esc(d.isp)) : "") +
+    (d.as ? row("ASN", esc(d.as)) : "") +
+    (reasons.length
+      ? '<p class="muted">扣分原因：' + esc(reasons.join("；")) + "</p>"
+      : '<p class="muted">未检测到代理、机房或云厂商特征。</p>') +
+    '<p class="muted">数据源：ip-api.com，分数按同款扣分规则计算。</p>';
+}
+
+// 回退: ip-api.com 不可用(如页面已开 HTTPS)时, 用 freeipapi + StopForumSpam + myip.wtf 聚合, 同样换算成纯净度
+async function purityFallback(ip, isSelf, altIp) {
+  let risk = 0, sources = 0;
+  const rows = [];
+  const notes = ["ip-api.com 不可用，已回退多源聚合"];
+
   try {
     const d = await fetchJSON("https://free.freeipapi.com/api/v1/json/" + encodeURIComponent(ip));
     if (d && typeof d.isProxy === "boolean") {
       sources++;
-      if (d.isProxy) score += 45;
+      if (d.isProxy) risk += 45;
       rows.push(row("代理标记（freeipapi）", d.isProxy ? "是，被标记为代理" : "否"));
       if (d.asnOrganization) rows.push(row("ASN 组织", esc(d.asnOrganization)));
     } else { notes.push("freeipapi 无结果"); }
   } catch (e) { notes.push("freeipapi 不可用"); }
 
-  // StopForumSpam: 滥用/垃圾名单记录
   try {
     const d = await fetchJSON("https://www.stopforumspam.com/api?ip=" + encodeURIComponent(ip) + "&json");
     const rec = d && d.ip;
     if (rec && typeof rec.appears === "number") {
       sources++;
-      if (rec.appears > 0) score += Math.min(30 + (rec.frequency || 0), 45);
+      if (rec.appears > 0) risk += Math.min(30 + (rec.frequency || 0), 45);
       rows.push(row("StopForumSpam 名单", rec.appears > 0 ? "有记录（出现频率 " + (rec.frequency || 0) + "）" : "无记录"));
     } else { notes.push("StopForumSpam 无结果"); }
   } catch (e) { notes.push("StopForumSpam 不可用"); }
 
-  // myip.wtf: Tor 出口(只能查访客自己, 且它看到的 IP 要和被查 IP 一致才算数)
   if (isSelf) {
     try {
       const d = await fetchJSON("https://myip.wtf/json");
       if (d && (d.YourFuckingIPAddress === ip || d.YourFuckingIPAddress === altIp) && typeof d.YourFuckingTorExit === "boolean") {
         sources++;
-        if (d.YourFuckingTorExit) score += 60;
+        if (d.YourFuckingTorExit) risk += 60;
         rows.push(row("Tor 出口（myip.wtf）", d.YourFuckingTorExit ? "是" : "否"));
       } else { notes.push("Tor 检测未对齐到该 IP，已跳过"); }
     } catch (e) { notes.push("Tor 检测不可用"); }
   }
 
   if (!sources) {
-    return '<p>证据不足：所有风险数据源都暂时不可用，稍后再试。这不代表 IP 有问题。</p>';
+    return '<p>证据不足：所有纯净度数据源都暂时不可用，稍后再试。这不代表 IP 有问题。</p>';
   }
-  score = Math.min(score, 100);
-  let tag, cls;
-  if (score < 15) { tag = "低风险迹象"; cls = "good"; }
-  else if (score < 50) { tag = "较低风险迹象"; cls = "good"; }
-  else if (score < 70) { tag = "警惕"; cls = "warn"; }
-  else { tag = "高风险"; cls = "bad"; }
-  return '<div class="score">' + score + '<span style="font-size:14px;color:var(--muted)"> / 100</span></div>' +
-    '<p><span class="tag ' + cls + '">' + tag + "</span></p>" +
-    rows.join("") +
-    (notes.length ? '<p class="muted">部分数据源：' + esc(notes.join("；")) + "（已按剩余数据源计算）</p>" : "");
+  const score = Math.max(0, 100 - Math.min(risk, 100));
+  return scoreBlock(score) + rows.join("") +
+    '<p class="muted">' + esc(notes.join("；")) + "（已按可用数据源计算）</p>";
 }
 
 async function loadRisk(ip, altIp) {
