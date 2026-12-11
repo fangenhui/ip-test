@@ -109,7 +109,7 @@
   </div>
 
   <footer>
-    数据源：ipify（IP 检测）、ipwho.is（归属/ASN）、freeipapi + StopForumSpam + myip.wtf（纯净度聚合）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
+    数据源：ipify（IP 检测）、ip.sb（归属/ASN，ipwho.is 备用）、freeipapi + StopForumSpam + myip.wtf（纯净度聚合）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
     本页是纯静态页面，感谢 GitHub Pages；所有查询都是你的浏览器直连上述公共接口，本页不收集、不存储任何数据。
   </footer>
 </div>
@@ -155,11 +155,27 @@ async function loadIPs() {
     myIPv6 = d.ip; $("ipv6").textContent = d.ip;
   } catch (e) { $("ipv6").textContent = "未检测到 IPv6 出口"; }
   const mainIP = myIPv4 || myIPv6;
-  if (mainIP) { loadGeo(mainIP, $("geo")); loadRisk(mainIP); }
+  if (mainIP) { loadGeo(mainIP, $("geo")); loadRisk(mainIP, mainIP === myIPv4 ? myIPv6 : myIPv4); }
   else { $("geo").textContent = "无法确定出口 IP"; $("risk").textContent = "无法确定出口 IP"; }
 }
 
 async function geoHTML(ip) {
+  // 归属/ISP/ASN 用 ip.sb(支持跨域), 失败回退 ipwho.is
+  try {
+    const d = await fetchJSON("https://api.ip.sb/geoip/" + encodeURIComponent(ip));
+    if (d && d.ip) {
+      const loc = [d.country, d.region, d.city].filter(Boolean).map(esc).join(" · ");
+      return row("IP", '<span class="mono">' + esc(ip) + "</span>") +
+        row("归属地", loc) +
+        row("ISP", esc(d.isp || "")) +
+        row("组织", esc(d.organization || "")) +
+        row("ASN", d.asn ? "AS" + d.asn : "") +
+        row("ASN 组织", esc(d.asn_organization || "")) +
+        row("时区", esc(d.timezone || "")) +
+        row("经纬度", (d.latitude != null ? d.latitude + ", " + d.longitude : ""));
+    }
+    throw new Error("ip.sb 无结果");
+  } catch (e) { /* ip.sb 不可用时走下面的 ipwho.is */ }
   const d = await fetchJSON("https://ipwho.is/" + encodeURIComponent(ip));
   if (!d || d.success === false) throw new Error((d && d.message) || "查询失败");
   const c = d.connection || {};
@@ -180,7 +196,7 @@ async function loadGeo(ip, el) {
 
 // 纯净度: 多源简易聚合。proxycheck.io 不给网页跨域许可, 浏览器读不到, 已弃用。
 // 可用源(均实测支持跨域、无需 key): freeipapi(isProxy)、StopForumSpam(滥用名单)、myip.wtf(Tor 出口, 仅查自己)
-async function purityHTML(ip, isSelf) {
+async function purityHTML(ip, isSelf, altIp) {
   let score = 0, sources = 0;
   const rows = [];
   const notes = [];
@@ -211,7 +227,7 @@ async function purityHTML(ip, isSelf) {
   if (isSelf) {
     try {
       const d = await fetchJSON("https://myip.wtf/json");
-      if (d && d.YourFuckingIPAddress === ip && typeof d.YourFuckingTorExit === "boolean") {
+      if (d && (d.YourFuckingIPAddress === ip || d.YourFuckingIPAddress === altIp) && typeof d.YourFuckingTorExit === "boolean") {
         sources++;
         if (d.YourFuckingTorExit) score += 60;
         rows.push(row("Tor 出口（myip.wtf）", d.YourFuckingTorExit ? "是" : "否"));
@@ -234,9 +250,9 @@ async function purityHTML(ip, isSelf) {
     (notes.length ? '<p class="muted">部分数据源：' + esc(notes.join("；")) + "（已按剩余数据源计算）</p>" : "");
 }
 
-async function loadRisk(ip) {
+async function loadRisk(ip, altIp) {
   const el = $("risk");
-  try { el.innerHTML = await purityHTML(ip, true); }
+  try { el.innerHTML = await purityHTML(ip, true, altIp); }
   catch (e) { el.textContent = "纯净度检测失败，稍后再试。"; }
 }
 
