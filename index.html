@@ -78,8 +78,8 @@
 
     <div class="card">
       <h2>WebRTC 泄漏检测</h2>
-      <div id="webrtc"><p class="muted">点击按钮后，浏览器会连公共 STUN 服务器，看看 WebRTC 暴露的公网 IP 和你的出口 IP 是否一致（不一致可能说明 VPN 没兜住 WebRTC）。候选地址只在本地解析，不上传。</p></div>
-      <p><button class="primary" id="btn-webrtc">开始检测</button></p>
+      <div id="webrtc"><p class="muted">打开页面自动检测：浏览器会连公共 STUN 服务器，看看 WebRTC 暴露的公网 IP 和你的出口 IP 是否一致（不一致可能说明 VPN 没兜住 WebRTC）。候选地址只在本地解析，不上传。</p></div>
+      <p><button class="primary" id="btn-webrtc">重新检测</button></p>
     </div>
 
     <div class="card">
@@ -109,8 +109,8 @@
   </div>
 
   <footer>
-    数据源：ipify（IP 检测）、ip.sb（归属/ASN，ipwho.is 备用）、ip-api.com（纯净度，freeipapi + StopForumSpam + myip.wtf 回退）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
-    本页是纯静态页面，感谢 GitHub Pages；所有查询都是你的浏览器直连上述公共接口，本页不收集、不存储任何数据。
+    感谢数据源：ipify（IP 检测）、ip.sb（归属/ASN，ipwho.is 备用）、ip-api.com（纯净度，freeipapi + StopForumSpam + myip.wtf 回退）、Cloudflare trace / edns（DNS 与边缘信息）。<br>
+    本页是纯静态页面，由Muse生成，感谢 GitHub Pages；所有查询都是你的浏览器直连上述公共接口，本页不收集、不存储任何数据。
   </footer>
 </div>
 
@@ -143,7 +143,7 @@ function esc(s) {
   return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
-let myIPv4 = null, myIPv6 = null;
+let myIPv4 = null, myIPv6 = null, ipsLoaded = false;
 
 async function loadIPs() {
   try {
@@ -154,6 +154,7 @@ async function loadIPs() {
     const d = await fetchJSON("https://api6.ipify.org?format=json");
     myIPv6 = d.ip; $("ipv6").textContent = d.ip;
   } catch (e) { $("ipv6").textContent = "未检测到 IPv6 出口"; }
+  ipsLoaded = true;
   const mainIP = myIPv4 || myIPv6;
   if (mainIP) { loadGeo(mainIP, $("geo")); loadRisk(mainIP, mainIP === myIPv4 ? myIPv6 : myIPv4); }
   else { $("geo").textContent = "无法确定出口 IP"; $("risk").textContent = "无法确定出口 IP"; }
@@ -331,44 +332,64 @@ function loadBrowser() {
     row("触屏", ("ontouchstart" in window) ? "支持" : "不支持");
 }
 
-// WebRTC: 通过 STUN 拿 srflx 候选(浏览器实际对外 IP)
-$("btn-webrtc").addEventListener("click", async () => {
-  const el = $("webrtc");
-  el.innerHTML = '<p class="muted">检测中…</p>';
-  const found = new Set();
-  try {
-    const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun.cloudflare.com:3478" },
-      ],
-    });
+// WebRTC: 逐个 STUN 服务器探测, 分别显示每个返回的 srflx IP(浏览器实际对外 IP)
+const STUN_SERVERS = [
+  { name: "Google", url: "stun:stun.l.google.com:19302" },
+  { name: "BlackBerry", url: "stun:stun.voip.blackberry.com:3478" },
+  { name: "Twilio", url: "stun:global.stun.twilio.com:3478" },
+  { name: "Cloudflare", url: "stun:stun.cloudflare.com:3478" },
+];
+
+function probeStun(server, timeoutMs) {
+  return new Promise((resolve) => {
+    const found = new Set();
+    let pc;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [{ urls: server.url }] });
+    } catch (e) { resolve({ server, ips: [] }); return; }
+    const done = () => { try { pc.close(); } catch (e) {} resolve({ server, ips: [...found] }); };
+    const timer = setTimeout(done, timeoutMs);
     pc.createDataChannel("probe");
     pc.onicecandidate = (ev) => {
-      if (!ev.candidate) return;
+      if (!ev.candidate) { clearTimeout(timer); done(); return; }
       const parts = ev.candidate.candidate.split(" ");
       const ip = parts[4], type = parts[7];
       if (ip && type === "srflx") found.add(ip);
     };
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await new Promise((r) => setTimeout(r, 3500));
-    pc.close();
-    if (!found.size) {
-      el.innerHTML = '<p>没有拿到 srflx 候选 — WebRTC 没有暴露公网 IP（或被浏览器/扩展拦截），这是好事。</p>';
-      return;
-    }
-    const list = [...found];
-    const mine = list.map((ip) => {
-      const same = ip === myIPv4 || ip === myIPv6;
-      return '<div class="row"><span class="k mono">' + esc(ip) + '</span><span class="v">' +
-        (same ? '<span class="tag good">与出口 IP 一致</span>' : '<span class="tag bad">与出口 IP 不一致，可能泄漏</span>') + "</span></div>";
+    pc.createOffer()
+      .then((offer) => pc.setLocalDescription(offer))
+      .catch(() => { clearTimeout(timer); done(); });
+  });
+}
+
+async function loadWebRTC() {
+  const el = $("webrtc");
+  el.innerHTML = '<p class="muted">检测中…（逐个询问 4 个 STUN 服务器）</p>';
+  try {
+    const results = await Promise.all(STUN_SERVERS.map((s) => probeStun(s, 4000)));
+    // 等 IPv4/IPv6 出口都查完再判定, 免得 IPv6 出口还没回来就误报泄漏
+    for (let i = 0; i < 50 && !ipsLoaded; i++) await new Promise((r) => setTimeout(r, 100));
+    let anyIp = false;
+    const rows = results.map(({ server, ips }) => {
+      const label = server.name + "（" + server.url.replace("stun:", "") + "）";
+      if (!ips.length) return row(label, '<span class="tag warn">未返回</span>');
+      anyIp = true;
+      const cells = ips.map((ip) => {
+        const norm = (v) => (v || "").trim().toLowerCase();
+        const same = norm(ip) === norm(myIPv4) || norm(ip) === norm(myIPv6);
+        return '<span class="mono">' + esc(ip) + "</span> " +
+          (same ? '<span class="tag good">与出口一致</span>' : '<span class="tag bad">不一致，可能泄漏</span>');
+      }).join("<br>");
+      return row(label, cells);
     }).join("");
-    el.innerHTML = mine + '<p class="muted">如果显示“不一致”，说明 WebRTC 绕过了代理/VPN 暴露了真实出口。</p>';
+    el.innerHTML = rows + (anyIp
+      ? '<p class="muted">每个 STUN 服务器看到的都是你访问它时用的出口 IP。显示“不一致”，说明 WebRTC 的 UDP 绕过了代理/VPN，暴露了真实出口。</p>'
+      : '<p>四个 STUN 服务器都没有返回公网 IP — WebRTC 没有暴露（或被浏览器/扩展拦截），这是好事。</p>');
   } catch (e) {
     el.textContent = "检测失败：" + e.message;
   }
-});
+}
+$("btn-webrtc").addEventListener("click", loadWebRTC);
 
 $("btn-query").addEventListener("click", async () => {
   const ip = $("query-ip").value.trim();
@@ -414,6 +435,7 @@ document.querySelectorAll("[data-copy]").forEach((btn) => {
 loadIPs();
 loadDNS();
 loadBrowser();
+loadWebRTC();
 </script>
 </body>
 </html>
